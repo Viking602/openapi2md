@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build and Release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary_name: openapi2md
+            asset_name: openapi2md-linux-x86_64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            binary_name: openapi2md
+            asset_name: openapi2md-linux-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            binary_name: openapi2md
+            asset_name: openapi2md-macos-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary_name: openapi2md
+            asset_name: openapi2md-macos-aarch64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary_name: openapi2md.exe
+            asset_name: openapi2md-windows-x86_64.exe
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-action@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compilation tools
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package binary (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar czf ../../../${{ matrix.asset_name }}.tar.gz ${{ matrix.binary_name }}
+          cd ../../..
+          echo "ASSET=${{ matrix.asset_name }}.tar.gz" >> $GITHUB_ENV
+
+      - name: Package binary (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cd target/${{ matrix.target }}/release
+          7z a ../../../${{ matrix.asset_name }}.zip ${{ matrix.binary_name }}
+          cd ../../..
+          echo "ASSET=${{ matrix.asset_name }}.zip" >> $GITHUB_ENV
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: ${{ env.ASSET }}
+
+  create-release:
+    name: Create Release
+    needs: build-and-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          {
+            echo "CHANGELOG<<EOF"
+            echo "## Release $VERSION"
+            echo ""
+            echo "### What's Changed"
+            echo "- Initial release of OpenAPI2MD"
+            echo "- Convert OpenAPI 3.0 specifications to Markdown"
+            echo "- Support for service grouping by tags"
+            echo "- JSONC example generation"
+            echo "- Cross-platform support (Linux, macOS, Windows)"
+            echo ""
+            echo "### Assets"
+            echo "- Linux (x86_64): \`openapi2md-linux-x86_64.tar.gz\`"
+            echo "- Linux (ARM64): \`openapi2md-linux-aarch64.tar.gz\`"
+            echo "- macOS (x86_64): \`openapi2md-macos-x86_64.tar.gz\`"
+            echo "- macOS (ARM64): \`openapi2md-macos-aarch64.tar.gz\`"
+            echo "- Windows (x86_64): \`openapi2md-windows-x86_64.zip\`"
+            echo ""
+            echo "### Installation"
+            echo "Download the appropriate binary for your platform and add it to your PATH."
+            echo ""
+            echo "**Linux/macOS:**"
+            echo '\`\`\`bash'
+            echo "tar xzf openapi2md-*.tar.gz"
+            echo "sudo mv openapi2md /usr/local/bin/"
+            echo '\`\`\`'
+            echo ""
+            echo "**Windows:**"
+            echo "Extract the zip file and add the directory to your PATH."
+            echo "EOF"
+          } >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          name: Release ${{ steps.changelog.outputs.version }}
+          body: ${{ steps.changelog.outputs.CHANGELOG }}
+          files: artifacts/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
